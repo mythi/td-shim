@@ -389,9 +389,21 @@ fn prepare_acpi_tables(acpi_tables: &mut Vec<&[u8]>, mem: &Memory, vcpus: u32) -
             // td-shim adds a CCEL for its own event log, and the OS and payload
             // use the first CCEL table they find.
             acpi_tables.remove(idx);
+        } else if cfg!(feature = "static-acpi")
+            && matches!(&header.signature, b"FACP" | b"DSDT" | b"MCFG")
+        {
+            // The static tables replace the ones from the VMM
+            acpi_tables.remove(idx);
         } else {
             idx += 1;
         }
+    }
+
+    #[cfg(feature = "static-acpi")]
+    {
+        acpi_tables.push(include_bytes!("../../../acpi-tables/fadt.aml"));
+        acpi_tables.push(include_bytes!("../../../acpi-tables/dsdt.aml"));
+        acpi_tables.push(include_bytes!("../../../acpi-tables/mcfg.aml"));
     }
 
     let mailbox_region = mem.get_layout_region(SliceType::RelocatedMailbox);

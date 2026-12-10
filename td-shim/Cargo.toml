@@ -57,6 +57,7 @@ no-metadata-checks = ["td-shim-interface/no-metadata-checks"]
 tdg_dbg = ["td-logger/tdg_dbg"]
 no-td-hob = ["td-shim-interface/no-td-hob"]
 no-acpi-ccel = ["td-shim-interface/no-acpi-ccel"]
+static-acpi = []
 no-config = ["td-layout/no-config"]
 no-mailbox = ["td-layout/no-mailbox"]
 
