@@ -35,6 +35,10 @@ name = "td-shim-tee-info-hash"
 required-features = ["tee"]
 
 [[bin]]
+name = "td-shim-rtmr"
+required-features = ["tee"]
+
+[[bin]]
 name = "td-payload-reference-calculator"
 required-features = ["calculator"]
 

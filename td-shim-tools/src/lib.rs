@@ -28,6 +28,8 @@ pub mod signer;
 pub mod read_file;
 
 #[cfg(feature = "tee")]
+pub mod td_hob;
+#[cfg(feature = "tee")]
 pub mod tee_info_hash;
 
 #[cfg(any(feature = "patcher", feature = "info"))]
