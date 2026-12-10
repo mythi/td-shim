@@ -147,6 +147,12 @@ impl<'a> BootTimeDynamic<'a> {
             // return None.
             let mut dynamic_info = Self::parse_td_hob(td_hob)?;
 
+            // The VMM did not describe the payload. If the image carries a
+            // Linux bzImage, boot it.
+            if dynamic_info.payload_info.is_none() {
+                dynamic_info.payload_info = Self::probe_payload(static_info.sections());
+            }
+
             // If `PermMem` exist in metadata, use the static memory information in
             // the metadata
             if static_info.metadata_has_perm {
@@ -224,6 +230,28 @@ impl<'a> BootTimeDynamic<'a> {
             payload_info,
             payload_param,
             acpi_tables,
+        })
+    }
+
+    // Detect a bzImage in a Payload section that is part of the image
+    // (RawDataSize != 0) by its setup header magic "HdrS" at offset 0x202.
+    fn probe_payload(sections: &[TdxMetadataSection]) -> Option<PayloadInfo> {
+        let section = sections
+            .iter()
+            .find(|s| s.r#type == TDX_METADATA_SECTION_TYPE_PAYLOAD && s.raw_data_size != 0)?;
+        if section.memory_data_size < 0x206 {
+            return None;
+        }
+        // Safe because the section is mapped and covered by the metadata.
+        let hdr =
+            unsafe { core::slice::from_raw_parts(section.memory_address as *const u8, 0x206) };
+        if hdr[0x202..0x206] != *b"HdrS" {
+            return None;
+        }
+        Some(PayloadInfo {
+            image_type: TdPayloadInfoHobType::BzImage as u32,
+            reserved: 0,
+            entry_point: 0,
         })
     }
 
