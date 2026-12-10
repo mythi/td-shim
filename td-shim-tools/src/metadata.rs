@@ -103,6 +103,10 @@ impl MetadataSections {
         self.inner.as_slice()
     }
 
+    pub fn as_mut_slice(&mut self) -> &mut [TdxMetadataSection] {
+        self.inner.as_mut_slice()
+    }
+
     pub fn add(&mut self, section: TdxMetadataSection) {
         self.inner.push(section)
     }

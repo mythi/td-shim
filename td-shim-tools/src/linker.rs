@@ -12,8 +12,8 @@ use igvm::{
     IgvmDirectiveHeader, IgvmFile, IgvmInitializationHeader, IgvmPlatformHeader, IgvmRevision,
 };
 use igvm_defs::{
-    IgvmPageDataFlags, IgvmPageDataType, IgvmPlatformType, IGVM_VHS_SUPPORTED_PLATFORM,
-    PAGE_SIZE_4K,
+    IgvmPageDataFlags, IgvmPageDataType, IgvmPlatformType, IGVM_VHS_PARAMETER,
+    IGVM_VHS_PARAMETER_INSERT, IGVM_VHS_SUPPORTED_PLATFORM, PAGE_SIZE_4K,
 };
 use log::trace;
 use r_efi::base::Guid;
@@ -35,7 +35,11 @@ use td_shim::fv::{
 };
 use td_shim::reset_vector::{ResetVectorHeader, ResetVectorParams};
 use td_shim::write_u24;
-use td_shim_interface::metadata::{TdxMetadataGuid, TdxMetadataPtr, TDX_METADATA_SECTION_TYPE_CFV};
+use td_shim_interface::metadata::{
+    TdxMetadataGuid, TdxMetadataPtr, TDX_METADATA_ATTRIBUTES_EXTENDMR,
+    TDX_METADATA_SECTION_TYPE_CFV, TDX_METADATA_SECTION_TYPE_PAYLOAD,
+    TDX_METADATA_SECTION_TYPE_PAYLOAD_PARAM,
+};
 use td_shim_interface::td_uefi_pi::pi::fv::{
     FfsFileHeader, FVH_REVISION, FVH_SIGNATURE, FV_FILETYPE_DXE_CORE, FV_FILETYPE_SECURITY_CORE,
     SECTION_PE32,
@@ -357,7 +361,7 @@ fn insert_igvm_pages(
         } else if start < end {
             data[start..end].to_vec()
         } else {
-            vec![0u8; PAGE_SIZE_4K as usize]
+            vec![]
         };
         let mut flags = IgvmPageDataFlags::new();
         if unmeasured {
@@ -380,9 +384,24 @@ pub struct TdShimLinker {
     output_file_name: Option<String>,
     image_format: Option<ImageFormat>,
     payload_type: PayloadType,
+    kernel_name: Option<String>,
+    cmdline: Option<String>,
 }
 
 impl TdShimLinker {
+    /// Embed a Linux kernel (bzImage or vmlinux) in the IGVM image. The image
+    /// measurement then covers the kernel.
+    pub fn set_kernel(&mut self, name: String) -> &mut Self {
+        self.kernel_name = Some(name);
+        self
+    }
+
+    /// Embed the kernel command line in the IGVM image.
+    pub fn set_cmdline(&mut self, cmdline: String) -> &mut Self {
+        self.cmdline = Some(cmdline);
+        self
+    }
+
     /// Enable/disable relocation of shim payload.
     pub fn set_payload_relocation(&mut self, relocation: bool) -> &mut Self {
         self.payload_relocation = relocation;
@@ -421,6 +440,90 @@ impl TdShimLinker {
         }
     }
 
+    // Add the kernel and command line pages and describe them in the metadata:
+    // the command line is either embedded or left to the VMM (parameter area).
+    fn embed_linux_payload(
+        &self,
+        metadata: &mut TdxMetadata,
+        directive_headers: &mut Vec<IgvmDirectiveHeader>,
+    ) -> io::Result<()> {
+        let Some(kernel_name) = &self.kernel_name else {
+            if self.cmdline.is_some() {
+                return Err(io::Error::other("cmdline requires a kernel"));
+            }
+            return Ok(());
+        };
+        if self.payload_type != PayloadType::Linux {
+            return Err(io::Error::other(
+                "kernel is only supported for linux payload",
+            ));
+        }
+
+        let kernel = fs::read(kernel_name)?;
+        // Without an embedded command line the VMM provides it in a parameter area
+        let param = self.cmdline.as_ref().map(|c| {
+            let mut p = c.as_bytes().to_vec();
+            p.push(0);
+            p
+        });
+
+        let sections = metadata.sections.as_mut_slice();
+        for (typ, data, measured) in [
+            (TDX_METADATA_SECTION_TYPE_PAYLOAD, Some(&kernel), true),
+            (
+                TDX_METADATA_SECTION_TYPE_PAYLOAD_PARAM,
+                param.as_ref(),
+                false,
+            ),
+        ] {
+            let section = sections
+                .iter_mut()
+                .find(|s| s.r#type == typ)
+                .ok_or_else(|| io::Error::other("metadata has no payload sections"))?;
+            let Some(data) = data else {
+                directive_headers.push(IgvmDirectiveHeader::ParameterArea {
+                    number_of_bytes: section.memory_data_size,
+                    parameter_area_index: 0,
+                    initial_data: vec![],
+                });
+                directive_headers.push(IgvmDirectiveHeader::CommandLine(IGVM_VHS_PARAMETER {
+                    parameter_area_index: 0,
+                    byte_offset: 0,
+                }));
+                directive_headers.push(IgvmDirectiveHeader::ParameterInsert(
+                    IGVM_VHS_PARAMETER_INSERT {
+                        gpa: section.memory_address,
+                        compatibility_mask: 1,
+                        parameter_area_index: 0,
+                    },
+                ));
+                continue;
+            };
+            if data.len() as u64 > section.memory_data_size {
+                return Err(io::Error::other(format!(
+                    "{} bytes exceed the 0x{:x} bytes section",
+                    data.len(),
+                    { section.memory_data_size }
+                )));
+            }
+            section.data_offset = 0;
+            section.raw_data_size = (data.len() as u32).next_multiple_of(PAGE_SIZE_4K as u32);
+            // By default the payload parameters are not extended into MRTD, the shim logs them to RTMR
+            if measured {
+                section.attributes = TDX_METADATA_ATTRIBUTES_EXTENDMR;
+            }
+            insert_igvm_pages(
+                directive_headers,
+                section.memory_address,
+                section.memory_data_size,
+                data,
+                !measured,
+            );
+        }
+
+        Ok(())
+    }
+
     fn build_igvm(
         &self,
         reset_name: &str,
@@ -431,7 +534,9 @@ impl TdShimLinker {
         let mut directive_headers: Vec<IgvmDirectiveHeader> = Vec::new();
 
         // Build metadata first to get CFV measurement configuration
-        let metadata = build_tdx_metadata(metadata_name, self.payload_type)?;
+        let mut metadata = build_tdx_metadata(metadata_name, self.payload_type)?;
+
+        self.embed_linux_payload(&mut metadata, &mut directive_headers)?;
 
         // Default to measured if CFV section not found (legacy behavior)
         let cfv_unmeasured = metadata

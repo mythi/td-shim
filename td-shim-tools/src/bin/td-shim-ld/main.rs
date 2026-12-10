@@ -52,6 +52,18 @@ fn main() -> io::Result<()> {
                 .action(ArgAction::Set),
         )
         .arg(
+            arg!(-k --kernel "Linux kernel (bzImage or vmlinux) to embed, IGVM format only")
+                .required(false)
+                .action(ArgAction::Set),
+        )
+        .arg(
+            arg!(-c --cmdline "Kernel command line to embed, IGVM format only. Without it the command line is\
+                 taken from the VMM through an IGVM command line parameter area")
+                .required(false)
+                .requires("kernel")
+                .action(ArgAction::Set),
+        )
+        .arg(
             arg!(-m --metadata "Metadata sections config file")
                 .required(false)
                 .action(ArgAction::Set),
@@ -102,6 +114,17 @@ fn main() -> io::Result<()> {
             error!("Invalid payload type {}", payload_type);
             io::Error::new(io::ErrorKind::Other, "Invalid payload type")
         })?;
+
+    if let Some(kernel) = matches.get_one::<String>("kernel") {
+        if image_format != "igvm" {
+            error!("--kernel requires --image-format igvm");
+            return Err(io::Error::other("--kernel requires --image-format igvm"));
+        }
+        builder.set_kernel(kernel.clone());
+    }
+    if let Some(cmdline) = matches.get_one::<String>("cmdline") {
+        builder.set_cmdline(cmdline.clone());
+    }
 
     // Safe to unwrap() because these are mandatory arguments.
     let reset_name = matches.get_one::<String>("reset_vector").unwrap().as_str();
